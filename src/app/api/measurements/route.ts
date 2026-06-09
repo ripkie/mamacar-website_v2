@@ -4,8 +4,7 @@ import {
   doc,
   getDoc,
   serverTimestamp,
-  setDoc,
-  updateDoc,
+  writeBatch,
 } from 'firebase/firestore';
 import { db } from '@/lib/firebase/client';
 
@@ -187,12 +186,20 @@ export async function POST(req: Request) {
       uploadedAt: serverTimestamp(),
     };
 
-    await setDoc(measurementRef, measurementData);
-
     const nextPosition = getNextPosition(position);
     const isCompleted = position === 'terlentang';
 
-    await updateDoc(sessionRef, {
+    const patientRef = doc(db, 'patients', patientId);
+
+    /**
+     * Measurement + session + patient + device diupdate dalam 1 batch.
+     * Jadi setelah backend balas 200, Firestore sudah konsisten.
+     */
+    const batch = writeBatch(db);
+
+    batch.set(measurementRef, measurementData);
+
+    batch.update(sessionRef, {
       currentPosition: isCompleted ? 'terlentang' : nextPosition,
       completedPositions: arrayUnion(position),
       status: isCompleted ? 'completed' : 'active',
@@ -200,23 +207,22 @@ export async function POST(req: Request) {
       completedAt: isCompleted ? serverTimestamp() : null,
     });
 
-    const patientRef = doc(db, 'patients', patientId);
-
-    await updateDoc(patientRef, {
+    batch.update(patientRef, {
       latestSessionId: sessionId,
       latestMeasurement: measurementData,
       ...(position === 'terlentang'
         ? {
-          latestROT: {
-            rot,
-            dbpTerlentang: dbp,
-            updatedAt: serverTimestamp(),
-          },
-        }
+            latestROT: {
+              rot,
+              dbpTerlentang: dbp,
+              updatedAt: serverTimestamp(),
+            },
+          }
         : {}),
+      updatedAt: serverTimestamp(),
     });
 
-    await updateDoc(deviceRef, {
+    batch.update(deviceRef, {
       batteryRaw,
       lastSeenEpoch: epochTime,
       wifiStatus: 'online',
@@ -234,7 +240,10 @@ export async function POST(req: Request) {
       // Ini membuat pasien tetap aktif/terpilih di web sampai nurse memilih pasien lain.
       currentPatientId: patientId,
       currentPatientName: device.currentPatientName ?? session.patientName ?? null,
+      updatedAt: serverTimestamp(),
     });
+
+    await batch.commit();
 
     return NextResponse.json({
       success: true,

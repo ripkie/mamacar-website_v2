@@ -694,58 +694,55 @@ export default function PatientsPage() {
 
     try {
       const patient = setActivePatient.patient;
-      const sessionsSnap = await getDocs(
-        collection(db, "patients", patient.patientId, "sessions"),
-      );
-      const counter = formatCounter(sessionsSnap.size + 1);
-      const epoch = Date.now();
-      const sessionId = `${epoch}_${device.deviceName}_${counter}`;
 
-      const sessionData = {
-        sessionId,
-        patientId: patient.patientId,
-        patientName: patient.patientName,
-        nurseId: patient.createdByNurseId ?? "manualUid",
-        nurseName: patient.createdByNurseName ?? "Manual Nurse",
-        deviceId: device.deviceId,
-        deviceName: device.deviceName,
-        status: "active",
-        currentPosition: "duduk",
-        positionController: "device",
-        positionSequence: POSITIONS,
-        completedPositions: [],
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-        completedAt: null,
-      };
-
-      await setDoc(
-        doc(db, "patients", patient.patientId, "sessions", sessionId),
-        sessionData,
-      );
-
-      await updateDoc(doc(db, "patients", patient.patientId), {
-        latestSessionId: sessionId,
-        latestMeasurement: null,
-        latestROT: null,
+      const response = await fetch("/api/patients/set-active", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          deviceId: device.deviceId,
+          patientId: patient.patientId,
+        }),
       });
 
-      await updateDoc(doc(db, "devices", device.deviceId), {
-        status: "in_use",
-        currentSessionId: sessionId,
-        currentPatientId: patient.patientId,
-        currentPatientName: patient.patientName,
-        sessionStatus: "active",
-      });
+      const result = await response.json();
+
+      if (!response.ok || !result.success) {
+        throw new Error(result.message ?? "Gagal set pasien aktif.");
+      }
+
+      /**
+       * Optimistic update agar UI langsung berubah,
+       * Firestore onSnapshot tetap menjadi sinkronisasi utama.
+       */
+      setDevices((current) =>
+        current.map((item) =>
+          item.deviceId === device.deviceId
+            ? {
+                ...item,
+                status: "available",
+                sessionStatus: "idle",
+                currentSessionId: null,
+                currentPatientId: patient.patientId,
+                currentPatientName: patient.patientName,
+              }
+            : item,
+        ),
+      );
 
       setSetActivePatient(null);
       setSelectedPatientId(patient.patientId);
       setMessage(
-        `Session aktif dibuat untuk ${patient.patientName} di device ${device.deviceName}.`,
+        `${patient.patientName} berhasil diset aktif ke device ${device.deviceName}. Klik Mulai Pemeriksaan untuk membuat session.`,
       );
     } catch (error) {
       console.error(error);
-      setMessage("Gagal set aktif. Cek Firestore Rules dan console browser.");
+      setMessage(
+        error instanceof Error
+          ? error.message
+          : "Gagal set aktif. Cek console browser.",
+      );
     } finally {
       setIsActivating(false);
     }
